@@ -67,6 +67,7 @@ def _normalize_user(user_data: Dict[str, Any]) -> Dict[str, Any]:
 
     user_data.setdefault("auto_claim", True)
     user_data.setdefault("notify_dm", True)
+    user_data.setdefault("auto_help", True)
     return user_data
 
 
@@ -244,6 +245,26 @@ def toggle_dm_notification(discord_user_id: int, enabled: Optional[bool] = None)
     return user["notify_dm"]
 
 
+def toggle_auto_help(discord_user_id: int, enabled: Optional[bool] = None) -> Optional[bool]:
+    """Enables or disables alliance help tapping for a user."""
+    data = load_registered_players()
+    uid = str(discord_user_id)
+    user = data.get("users", {}).get(uid)
+    if not user:
+        return None
+
+    _normalize_user(user)
+
+    if enabled is None:
+        user["auto_help"] = not user.get("auto_help", True)
+    else:
+        user["auto_help"] = bool(enabled)
+
+    user["updated_at"] = datetime.utcnow().isoformat() + "Z"
+    save_registered_players(data)
+    return user["auto_help"]
+
+
 def record_claim_for_account(
     discord_user_id: int, 
     player_id: str, 
@@ -307,6 +328,8 @@ def get_all_active_accounts() -> List[Dict[str, Any]]:
     for uid, udata in data.get("users", {}).items():
         _normalize_user(udata)
         if not udata.get("auto_claim", True):
+            continue
+        if not udata.get("auto_help", True):
             continue
 
         notify_dm = udata.get("notify_dm", True)
