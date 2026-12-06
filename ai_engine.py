@@ -32,7 +32,7 @@ GROQ_FALLBACKS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 OPENAI_FALLBACKS = ["gpt-4o-mini", "gpt-4o"]
 
-DEFAULT_OLLAMA_MODEL = "llama3.2:1b"
+DEFAULT_FREELLMAPI_MODEL = "auto"
 DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
 
 
@@ -48,8 +48,9 @@ class AIEngine:
         self.groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
         self.openai_model = os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL
         
-        self.ollama_host = os.getenv("OLLAMA_HOST", "http://localhost:11434").strip()
-        self.ollama_model = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
+        self.freellmapi_url = os.getenv("FREELLMAPI_URL", "http://localhost:3001/v1").strip().rstrip("/")
+        self.freellmapi_key = os.getenv("FREELLMAPI_KEY", "").strip()
+        self.freellmapi_model = os.getenv("FREELLMAPI_MODEL", DEFAULT_FREELLMAPI_MODEL).strip() or DEFAULT_FREELLMAPI_MODEL
         self.openrouter_model = os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
 
         # Sanitize known deprecated models
@@ -60,9 +61,8 @@ class AIEngine:
             self.groq_model = DEFAULT_GROQ_MODEL
 
         # Auto-detect best available provider
-        if not self.gemini_key and not self.groq_key and not self.openai_key and not self.openrouter_key:
-            if self.provider not in ["ollama", "local"]:
-                # Check if local ollama is running, else use local extractor
+        if not self.gemini_key and not self.groq_key and not self.openai_key and not self.openrouter_key and not self.freellmapi_key:
+            if self.provider not in ["freellmapi", "local"]:
                 self.provider = "local"
 
         self._gemini_client = None
@@ -111,8 +111,8 @@ class AIEngine:
             return f"Gemini ({self.gemini_model})"
         elif self.provider == "groq" and self.groq_key:
             return f"Groq ({self.groq_model})"
-        elif self.provider == "ollama":
-            return f"Local Ollama ({self.ollama_model})"
+        elif self.provider == "freellmapi":
+            return f"FreeLLMAPI ({self.freellmapi_model})"
         elif self.provider == "openrouter":
             return f"OpenRouter ({self.openrouter_model})"
         elif self.provider == "openai" and self.openai_key:
@@ -132,7 +132,7 @@ class AIEngine:
         start_time = time.time()
         providers_to_try = [self.provider]
 
-        for p in ["gemini", "groq", "ollama", "openrouter", "openai", "local"]:
+        for p in ["gemini", "groq", "freellmapi", "openrouter", "openai", "local"]:
             if p not in providers_to_try:
                 providers_to_try.append(p)
 
@@ -148,8 +148,8 @@ class AIEngine:
                     res, model = self._generate_groq(system_prompt, user_message, history, temperature)
                     return res, model, time.time() - start_time
                 
-                elif current_provider == "ollama":
-                    res, model = self._generate_ollama(system_prompt, user_message, history)
+                elif current_provider == "freellmapi" and self.freellmapi_key:
+                    res, model = self._generate_freellmapi(system_prompt, user_message, history, temperature)
                     return res, model, time.time() - start_time
                 
                 elif current_provider == "openrouter" and self.openrouter_key:
@@ -273,28 +273,32 @@ class AIEngine:
         raise last_ex or RuntimeError("Groq failed with all models")
 
 
-    def _generate_ollama(
-        self, system_prompt: str, user_message: str, history: Optional[List[Dict[str, str]]]
+    def _generate_freellmapi(
+        self, system_prompt: str, user_message: str, history: Optional[List[Dict[str, str]]], temperature: float = 0.6
     ) -> Tuple[str, str]:
-        """Runs inference against local Ollama instance with 4s timeout."""
-        url = f"{self.ollama_host}/api/chat"
+        """Runs inference against self-hosted FreeLLMAPI (/v1/chat/completions) gateway."""
+        url = f"{self.freellmapi_url}/chat/completions"
         messages = [{"role": "system", "content": system_prompt}]
         if history:
-            for h in history[-4:]:
+            for h in history[-6:]:
                 messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
         messages.append({"role": "user", "content": user_message})
 
+        headers = {
+            "Authorization": f"Bearer {self.freellmapi_key}",
+            "Content-Type": "application/json",
+        }
         payload = {
-            "model": self.ollama_model,
+            "model": self.freellmapi_model,
             "messages": messages,
-            "stream": False,
-            "options": {"num_predict": 250, "temperature": 0.6}
+            "temperature": temperature,
+            "max_tokens": 4096,
         }
 
-        response = requests.post(url, json=payload, timeout=4.0)
+        response = requests.post(url, headers=headers, json=payload, timeout=30.0)
         response.raise_for_status()
         data = response.json()
-        return data["message"]["content"], f"Local Ollama ({self.ollama_model})"
+        return data["choices"][0]["message"]["content"], f"FreeLLMAPI ({data.get('model', self.freellmapi_model)})"
 
     def _generate_local_fallback(self, system_prompt: str, user_message: str) -> Tuple[str, str]:
         """
