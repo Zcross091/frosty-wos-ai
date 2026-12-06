@@ -28,7 +28,7 @@ import registered_players
 from sync_data import scrape_online_gift_codes
 from wos_gateway_protocol import probe_all_gateways, probe_gateway_endpoint, DEFAULT_GATEWAYS
 from wos_intelligence import intelligence_client
-from wos_alliance_help import send_alliance_help_to_all_accounts
+from wos_alliance_help import send_alliance_help_to_all_accounts, send_alliance_help_for_user
 
 # Logging configuration
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -2471,8 +2471,10 @@ async def slash_alliance(interaction: discord.Interaction, state: int, tag: str)
     await interaction.followup.send(embed=embed)
 
 
-# Module-level dict for per-user rate limiting on manual tap
+# Module-level state for per-user rate limiting on manual tap.
+# Locks ensure the cooldown check-and-set is atomic (TOCTOU-safe under concurrent commands).
 _last_alliance_help_tap = {}
+_tap_locks: dict = {}
 ALLIANCE_HELP_TAP_COOLDOWN = 300  # 5 minutes
 
 
@@ -2499,20 +2501,27 @@ async def slash_alliance_help(interaction: discord.Interaction, action: str):
             await interaction.followup.send("❌ You have no registered accounts.", ephemeral=True)
             return
 
-        # Rate limiting: 5-minute cooldown per user
+        # Rate limiting: 5-minute cooldown per user, atomic via per-user lock.
+        # The lock only covers the check-and-set; the dispatch itself runs after release
+        # so a long queue doesn't block subsequent (already-rejected) commands' checks.
+        import asyncio
         import time
-        now = time.time()
-        last = _last_alliance_help_tap.get(uid, 0)
-        if now - last < ALLIANCE_HELP_TAP_COOLDOWN:
-            remaining = int(ALLIANCE_HELP_TAP_COOLDOWN - (now - last))
-            await interaction.followup.send(f"⏳ Please wait {remaining}s before triggering alliance help again.", ephemeral=True)
-            return
-        _last_alliance_help_tap[uid] = now
+        lock = _tap_locks.setdefault(uid, asyncio.Lock())
+        async with lock:
+            now = time.time()
+            last = _last_alliance_help_tap.get(uid, 0)
+            if now - last < ALLIANCE_HELP_TAP_COOLDOWN:
+                remaining = int(ALLIANCE_HELP_TAP_COOLDOWN - (now - last))
+                await interaction.followup.send(f"⏳ Please wait {remaining}s before triggering alliance help again.", ephemeral=True)
+                return
+            _last_alliance_help_tap[uid] = now
 
-        result = await send_alliance_help_to_all_accounts(bot)
+        # Process ONLY the requesting user's accounts (authorization fix)
+        result = await send_alliance_help_for_user(bot, interaction.user.id)
+
         embed = discord.Embed(
             title="🤝 Alliance Help Tap — Manual Trigger",
-            description=f"Processed **{len(registered_players.get_all_active_accounts())}** account(s):\n\n"
+            description=f"Processed your **{len(user_accounts)}** account(s):\n\n"
                         f"✅ **Sent:** {result['claimed']}\n"
                         f"⏭️ **Skipped:** {result['skipped']}\n"
                         f"❌ **Failed:** {result['failed']}",

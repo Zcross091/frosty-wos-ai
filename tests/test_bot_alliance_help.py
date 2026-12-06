@@ -53,7 +53,7 @@ async def test_alliance_help_tap_slash_command():
         "accounts": [{"player_id": "111", "state": 555, "label": "Main", "claimed_codes": [], "registered_at": "2024-01-01T00:00:00Z"}]
     }
 
-    with patch("bot.send_alliance_help_to_all_accounts", return_value={"claimed": 2, "skipped": 0, "failed": 0}) as mock_dispatch, \
+    with patch("bot.send_alliance_help_for_user", return_value={"claimed": 2, "skipped": 0, "failed": 0}) as mock_dispatch, \
          patch("bot.registered_players.load_registered_players", return_value={"users": {"12345": mock_user_data}}), \
          patch("bot.registered_players.get_all_active_accounts", return_value=[{"discord_uid": "12345", "player_id": "111", "state": 555, "label": "Main"}]), \
          patch("bot.registered_players.get_player_accounts", return_value=[{"player_id": "111", "state": 555, "label": "Main"}]):
@@ -66,6 +66,8 @@ async def test_alliance_help_tap_slash_command():
     embed = kwargs["embed"]
     assert "Alliance Help Tap" in embed.title
     assert "Sent" in embed.description or "sent" in embed.description.lower()
+    # Authorization fix: only the requesting user's accounts are processed
+    mock_dispatch.assert_called_once_with(bot.bot, 12345)
 
 
 @pytest.mark.asyncio
