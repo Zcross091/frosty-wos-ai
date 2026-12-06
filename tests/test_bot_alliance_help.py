@@ -46,8 +46,17 @@ async def test_alliance_help_tap_slash_command():
     mock_interaction.response.defer = AsyncMock()
     mock_interaction.followup.send = AsyncMock()
 
+    mock_user_data = {
+        "auto_help": True,
+        "auto_claim": True,
+        "notify_dm": True,
+        "accounts": [{"player_id": "111", "state": 555, "label": "Main", "claimed_codes": [], "registered_at": "2024-01-01T00:00:00Z"}]
+    }
+
     with patch("bot.send_alliance_help_to_all_accounts", return_value={"claimed": 2, "skipped": 0, "failed": 0}) as mock_dispatch, \
-         patch.object(bot.registered_players, "get_all_active_accounts", return_value=[{"discord_uid": "12345", "player_id": "111", "state": 555, "label": "Main"}]):
+         patch("bot.registered_players.load_registered_players", return_value={"users": {"12345": mock_user_data}}), \
+         patch("bot.registered_players.get_all_active_accounts", return_value=[{"discord_uid": "12345", "player_id": "111", "state": 555, "label": "Main"}]), \
+         patch("bot.registered_players.get_player_accounts", return_value=[{"player_id": "111", "state": 555, "label": "Main"}]):
 
         await bot.slash_alliance_help.callback(mock_interaction, "tap")
 

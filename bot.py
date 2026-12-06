@@ -2471,6 +2471,11 @@ async def slash_alliance(interaction: discord.Interaction, state: int, tag: str)
     await interaction.followup.send(embed=embed)
 
 
+# Module-level dict for per-user rate limiting on manual tap
+_last_alliance_help_tap = {}
+ALLIANCE_HELP_TAP_COOLDOWN = 300  # 5 minutes
+
+
 @bot.tree.command(name="alliance_help", description="Alliance Help Tap — send help to alliance members")
 @app_commands.describe(action="Action to perform")
 @app_commands.choices(action=[
@@ -2481,7 +2486,29 @@ async def slash_alliance(interaction: discord.Interaction, state: int, tag: str)
 async def slash_alliance_help(interaction: discord.Interaction, action: str):
     await interaction.response.defer(ephemeral=True)
 
+    uid = str(interaction.user.id)
+    user_data = registered_players.load_registered_players().get("users", {}).get(uid, {})
+
     if action == "tap":
+        # Authorization: user must have at least one account with auto_help enabled
+        if not user_data.get("auto_help", True):
+            await interaction.followup.send("❌ You have auto-help disabled. Enable it with `/alliance_help toggle` first.", ephemeral=True)
+            return
+        user_accounts = registered_players.get_player_accounts(interaction.user.id)
+        if not user_accounts:
+            await interaction.followup.send("❌ You have no registered accounts.", ephemeral=True)
+            return
+
+        # Rate limiting: 5-minute cooldown per user
+        import time
+        now = time.time()
+        last = _last_alliance_help_tap.get(uid, 0)
+        if now - last < ALLIANCE_HELP_TAP_COOLDOWN:
+            remaining = int(ALLIANCE_HELP_TAP_COOLDOWN - (now - last))
+            await interaction.followup.send(f"⏳ Please wait {remaining}s before triggering alliance help again.", ephemeral=True)
+            return
+        _last_alliance_help_tap[uid] = now
+
         result = await send_alliance_help_to_all_accounts(bot)
         embed = discord.Embed(
             title="🤝 Alliance Help Tap — Manual Trigger",
