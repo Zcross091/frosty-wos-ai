@@ -251,3 +251,97 @@ async def send_alliance_help_to_all_accounts(bot) -> Dict[str, int]:
 
     logger.info(f"✨ [AllianceHelp] Finished queue: {claimed} sent, {skipped} skipped, {failed} failed.")
     return {"claimed": claimed, "skipped": skipped, "failed": failed}
+
+
+async def send_alliance_help_for_user(bot, discord_user_id: int) -> Dict[str, int]:
+    """
+    Dispatcher: iterate active accounts for a SPECIFIC USER (auto_help=True), send help tap,
+    pace 2.5s between accounts, DM results if notify_dm=True.
+    Returns {"claimed": int, "skipped": int, "failed": int}
+    """
+    from registered_players import get_all_active_accounts
+
+    all_active_accounts = get_all_active_accounts()
+    user_accounts = [acc for acc in all_active_accounts if str(acc.get("discord_uid")) == str(discord_user_id)]
+
+    if not user_accounts:
+        logger.info(f"[AllianceHelp] No active accounts with auto_help enabled for user {discord_user_id}.")
+        return {"claimed": 0, "skipped": 0, "failed": 0}
+
+    logger.info(f"🚀 [AllianceHelp] Starting help-tap queue for user {discord_user_id} across {len(user_accounts)} accounts...")
+    claimed = 0
+    skipped = 0
+    failed = 0
+
+    # Use first online gateway from DEFAULT_GATEWAYS (probe_all_gateways returns sorted)
+    gateways = await probe_all_gateways(timeout=3.0)
+    online_gateways = [g for g in gateways if g.online]
+    if not online_gateways:
+        logger.error("[AllianceHelp] No online gateways available.")
+        return {"claimed": 0, "skipped": 0, "failed": len(user_accounts)}
+
+    primary_gateway = {
+        "id": online_gateways[0].id,
+        "host": online_gateways[0].host,
+        "port": online_gateways[0].port,
+    }
+
+    # Colors for DM embed
+    SUCCESS_COLOR = 0x2ECC71
+    ERROR_COLOR = 0xE74C3C
+
+    for acc in user_accounts:
+        uid_str = acc.get("discord_uid")
+        pid = acc.get("player_id")
+        state = acc.get("state")
+        label = acc.get("label", "Main")
+        notify_dm = acc.get("notify_dm", True)
+
+        if not pid or not state or not uid_str:
+            skipped += 1
+            continue
+
+        # Note: no per-code deduplication like gift codes — alliance help is recurring
+        try:
+            res = await _tap_with_retry(pid, state, primary_gateway, DEFAULT_HELP_PAYLOAD)
+
+            is_success = res["success"]
+            if is_success:
+                claimed += 1
+                msg = "✅ Alliance help sent successfully"
+            else:
+                failed += 1
+                msg = res.get("message", "Failed")
+
+            logger.info(f"[AllianceHelp] {pid} [{label}] (State {state}): {msg}")
+
+            if notify_dm:
+                try:
+                    user = bot.get_user(int(uid_str)) or await bot.fetch_user(int(uid_str))
+                    if user:
+                        color = SUCCESS_COLOR if is_success else ERROR_COLOR
+                        dm_embed = discord.Embed(
+                            title="🤝 Frosty Alliance Help Update",
+                            description=(
+                                f"Alliance help tap completed for your character.\n\n"
+                                f"🏷️ **Account:** **{label}**\n"
+                                f"👤 **Player ID:** `{pid}`\n"
+                                f"🏰 **State:** `{state}`\n\n"
+                                f"{msg}"
+                            ),
+                            color=color
+                        )
+                        dm_embed.set_footer(text="Frosty Bot • Automated Alliance Help")
+                        await user.send(embed=dm_embed)
+                except Exception as dm_err:
+                    logger.debug(f"[AllianceHelp] Could not send DM to {uid_str}: {dm_err}")
+
+        except Exception as e:
+            failed += 1
+            logger.error(f"[AllianceHelp] Error for account {pid} (user {uid_str}): {e}")
+
+        # Rate-limit pacing between accounts
+        await asyncio.sleep(2.5)
+
+    logger.info(f"✨ [AllianceHelp] Finished queue for user {discord_user_id}: {claimed} sent, {skipped} skipped, {failed} failed.")
+    return {"claimed": claimed, "skipped": skipped, "failed": failed}
