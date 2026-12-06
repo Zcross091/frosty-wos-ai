@@ -6,9 +6,9 @@ Uses existing WosPacketCodec framing and OPCODE_QUICK_HELP (0x1d02).
 import asyncio
 import logging
 import struct
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 import discord
-from wos_gateway_protocol import WosPacketCodec, DEFAULT_GATEWAYS, OPCODE_QUICK_HELP, probe_all_gateways
+from wos_gateway_protocol import WosPacketCodec, OPCODE_QUICK_HELP, probe_all_gateways
 
 logger = logging.getLogger("WosAllianceHelp")
 
@@ -87,8 +87,6 @@ async def tap_alliance_help(
                     if len(resp_payload) >= 2:
                         err_code = struct.unpack("<H", resp_payload[:2])[0]  # guess LE; adjust after spike
                         success = (err_code == 20000 or err_code == 0)
-                    writer.close()
-                    await writer.wait_closed()
 
                     # Retry on rate limit codes (5.5s backoff, one retry on SAME connection)
                     if err_code in RATE_LIMIT_CODES:
@@ -122,10 +120,14 @@ async def tap_alliance_help(
                                     }
                             writer.close()
                             await writer.wait_closed()
-                        except Exception:
+                        except Exception as e:
+                            logger.warning(f"[AllianceHelp] Rate-limit retry failed for {player_id}: {e}")
                             writer.close()
                             await writer.wait_closed()
                         # Rate limit retry failed, fall through to try next gateway
+
+                    writer.close()
+                    await writer.wait_closed()
 
                     return {
                         "success": success,

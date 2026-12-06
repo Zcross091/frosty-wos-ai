@@ -28,6 +28,7 @@ import registered_players
 from sync_data import scrape_online_gift_codes
 from wos_gateway_protocol import probe_all_gateways, probe_gateway_endpoint, DEFAULT_GATEWAYS
 from wos_intelligence import intelligence_client
+from wos_alliance_help import send_alliance_help_to_all_accounts
 
 # Logging configuration
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -282,6 +283,8 @@ async def on_ready():
         check_timers.start()
     if not auto_sync_gift_codes.is_running():
         auto_sync_gift_codes.start()
+    if not alliance_help_loop.is_running():
+        alliance_help_loop.start()
     bot.add_view(CodesActionView())
 
 
@@ -1777,6 +1780,26 @@ async def before_auto_sync():
     await bot.wait_until_ready()
 
 
+# Alliance Help Loop Configuration
+ALLIANCE_HELP_INTERVAL_MIN = int(os.getenv("ALLIANCE_HELP_INTERVAL_MIN", "30"))
+ALLIANCE_HELP_INTERVAL_MIN = max(15, min(120, ALLIANCE_HELP_INTERVAL_MIN))  # clamp 15-120
+
+
+@tasks.loop(minutes=ALLIANCE_HELP_INTERVAL_MIN)
+async def alliance_help_loop():
+    """Periodically taps alliance help for all registered accounts with auto_help enabled."""
+    try:
+        result = await send_alliance_help_to_all_accounts(bot)
+        logger.info(f"🤝 [AllianceHelp Loop] Completed: {result['claimed']} sent, {result['skipped']} skipped, {result['failed']} failed")
+    except Exception as e:
+        logger.error(f"[AllianceHelp Loop] Error: {e}")
+
+
+@alliance_help_loop.before_loop
+async def before_alliance_help():
+    await bot.wait_until_ready()
+
+
 # --- Real-Time Discord Announcement Listener ---
 @bot.event
 async def on_message(message: discord.Message):
@@ -2446,6 +2469,58 @@ async def slash_alliance(interaction: discord.Interaction, state: int, tag: str)
     embed.add_field(name="⚡ Total Power", value=power_str, inline=True)
     embed.set_footer(text=f"Data Source: WhiteoutStats API • Cache: {res.get('source', 'live')}")
     await interaction.followup.send(embed=embed)
+
+
+@bot.tree.command(name="alliance_help", description="Alliance Help Tap — send help to alliance members")
+@app_commands.describe(action="Action to perform")
+@app_commands.choices(action=[
+    app_commands.Choice(name="Tap Help Now (All Accounts)", value="tap"),
+    app_commands.Choice(name="Show Status", value="status"),
+    app_commands.Choice(name="Toggle Auto-Help On/Off", value="toggle"),
+])
+async def slash_alliance_help(interaction: discord.Interaction, action: str):
+    await interaction.response.defer(ephemeral=True)
+
+    if action == "tap":
+        result = await send_alliance_help_to_all_accounts(bot)
+        embed = discord.Embed(
+            title="🤝 Alliance Help Tap — Manual Trigger",
+            description=f"Processed **{len(registered_players.get_all_active_accounts())}** account(s):\n\n"
+                        f"✅ **Sent:** {result['claimed']}\n"
+                        f"⏭️ **Skipped:** {result['skipped']}\n"
+                        f"❌ **Failed:** {result['failed']}",
+            color=SUCCESS_COLOR if result['failed'] == 0 else WARN_COLOR
+        )
+        embed.set_footer(text="Frosty Bot • Alliance Help")
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    elif action == "status":
+        from registered_players import get_all_active_accounts, load_registered_players
+        data = load_registered_players()
+        uid = str(interaction.user.id)
+        user_data = data.get("users", {}).get(uid, {})
+        auto_help = user_data.get("auto_help", True)
+        accounts = get_all_active_accounts()
+        my_accounts = [a for a in accounts if a["discord_uid"] == uid]
+        embed = discord.Embed(
+            title="🤝 Alliance Help Status",
+            description=f"Auto-Help: **{'Enabled' if auto_help else 'Disabled'}**\n"
+                        f"Your active accounts: **{len(my_accounts)}**\n"
+                        f"Global active accounts: **{len(accounts)}**\n"
+                        f"Loop interval: **{ALLIANCE_HELP_INTERVAL_MIN} min**",
+            color=FROSTY_COLOR
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    elif action == "toggle":
+        from registered_players import toggle_auto_help
+        new_state = toggle_auto_help(interaction.user.id)
+        embed = discord.Embed(
+            title="🤝 Alliance Help Toggled",
+            description=f"Auto-Help is now **{'Enabled' if new_state else 'Disabled'}** for your accounts.",
+            color=SUCCESS_COLOR if new_state else WARN_COLOR
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 @bot.tree.command(name="help", description="Show Frosty AI commands and strategic capabilities.")
